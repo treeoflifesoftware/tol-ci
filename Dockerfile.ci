@@ -1,0 +1,59 @@
+# Pre-built CI image for the Tree of Life Bitbucket checkpoint.
+# Contains ONLY public base tools (Node, Playwright browsers + OS deps, gitleaks,
+# semgrep, eslint, poppler-utils, ffmpeg). Zero private code or secrets.
+#
+# Rebuild when Node or Playwright version in package.json changes:
+#   docker build -f Dockerfile.ci -t ghcr.io/treeoflifesoftware/tol-ci:node22-pw1.63 .
+#   docker push ghcr.io/treeoflifesoftware/tol-ci:node22-pw1.63
+FROM node:22-bookworm
+
+ARG PLAYWRIGHT_VERSION=1.63.0
+ARG GITLEAKS_VERSION=8.30.1
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    CI=true
+
+# 1. OS packages used across checkpoint steps (leak scan, security scan, bug scan)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    tar \
+    git \
+    poppler-utils \
+    ffmpeg \
+    python3 \
+    python3-pip \
+  && rm -rf /var/lib/apt/lists/*
+
+# 2. gitleaks (Leak scan)
+RUN curl -sSL -o /tmp/gitleaks.tar.gz \
+      "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+  && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+  && rm -f /tmp/gitleaks.tar.gz \
+  && gitleaks version
+
+# 3. semgrep + eslint@9 (Security scan)
+RUN pip3 install --no-cache-dir semgrep \
+  && semgrep --version \
+  && npm install -g eslint@9 \
+  && npx --yes eslint@9 --version \
+  && npm cache clean --force
+
+# 4. Playwright Chromium, WebKit & Firefox + all Linux shared libs
+RUN mkdir -p /ms-playwright \
+  && npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium webkit firefox \
+  && chmod -R a+rX /ms-playwright \
+  && rm -rf /var/lib/apt/lists/* /root/.npm/_npx
+
+# 5. Build-time verification of every pre-installed tool
+RUN node -v \
+  && npm -v \
+  && git --version \
+  && gitleaks version \
+  && semgrep --version \
+  && eslint --version \
+  && pdftotext -v \
+  && ffmpeg -version | head -n 1 \
+  && ls -la /ms-playwright
